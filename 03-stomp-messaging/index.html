@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Spring Boot WebSocket Chat</title>
+
+    <script src="https://cdn.jsdelivr.net/npm/sockjs-client@1/dist/sockjs.min.js"></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/stomp.js/2.3.3/stomp.min.js"></script>
+
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            max-width: 600px;
+            margin: 50px auto;
+            padding: 20px;
+        }
+        #status {
+            font-weight: bold;
+            margin-bottom: 15px;
+        }
+        #messages {
+            border: 1px solid #ccc;
+            height: 250px;
+            padding: 10px;
+            overflow-y: auto;
+            margin-top: 15px;
+        }
+        .event-msg {
+            color: #666;
+            font-style: italic;
+        }
+        .private-msg {
+            color: #0b5ed7;
+            background-color: #f0f6ff;
+            padding: 4px 8px;
+            border-radius: 4px;
+        }
+        input {
+            padding: 10px;
+            width: 65%;
+            margin-bottom: 10px;
+        }
+        button {
+            padding: 10px 15px;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+
+    <h2>Spring Boot WebSocket Chat</h2>
+
+    <div id="status">Status: Disconnected</div>
+
+    <!-- Connect / Disconnect -->
+    <div>
+        <input type="text" id="username" placeholder="Enter your username">
+        <button onclick="connect()">Connect</button>
+        <button onclick="disconnect()">Disconnect</button>
+    </div>
+
+    <hr>
+
+    <!-- Public Message -->
+    <h3>Public Message</h3>
+    <div>
+        <input type="text" id="message" placeholder="Enter public message">
+        <button onclick="sendMessage()">Send Public</button>
+    </div>
+
+    <!-- Private Message -->
+    <h3>Private Message</h3>
+    <div>
+        <input type="text" id="recipient" placeholder="Recipient username"><br>
+        <input type="text" id="privateMessage" placeholder="Enter private message">
+        <button onclick="sendPrivateMessage()">Send Private</button>
+    </div>
+
+    <h3>Messages</h3>
+    <div id="messages"></div>
+
+    <script>
+        let stompClient = null;
+        let currentUsername = null;
+
+        function connect() {
+            currentUsername = document.getElementById("username").value.trim();
+            if (!currentUsername) {
+                alert("Please enter a username first!");
+                return;
+            }
+
+            const socket = new SockJS("http://localhost:8080/ws");
+            stompClient = Stomp.over(socket);
+
+            // Pass username header so backend ChannelInterceptor sets the Principal
+            stompClient.connect(
+                { username: currentUsername },
+                function (frame) {
+                    document.getElementById("status").innerText = "Status: Connected as " + currentUsername;
+
+                    // 1. Subscribe to public messages & join/leave events
+                    stompClient.subscribe("/topic/public", function (response) {
+                        const chatMessage = JSON.parse(response.body);
+                        showMessage(chatMessage);
+                    });
+
+                    // 2. Subscribe to private messages
+                    stompClient.subscribe("/user/queue/private", function (response) {
+                        const privateMsg = JSON.parse(response.body);
+                        showMessage(privateMsg);
+                    });
+
+                    // 3. Register user in session
+                    stompClient.send(
+                        "/app/chat.addUser",
+                        {},
+                        JSON.stringify({ sender: currentUsername, type: "JOIN" })
+                    );
+                },
+                function (error) {
+                    document.getElementById("status").innerText = "Status: Connection Error";
+                    console.error("STOMP error:", error);
+                }
+            );
+        }
+
+        function sendMessage() {
+            const messageContent = document.getElementById("message").value.trim();
+
+            if (!stompClient || !stompClient.connected) {
+                alert("Please connect first!");
+                return;
+            }
+            if (!messageContent) return;
+
+            const chatMessage = {
+                sender: currentUsername,
+                content: messageContent,
+                type: "CHAT"
+            };
+
+            stompClient.send(
+                "/app/chat.sendMessage",
+                {},
+                JSON.stringify(chatMessage)
+            );
+
+            document.getElementById("message").value = "";
+        }
+
+        function sendPrivateMessage() {
+            const recipient = document.getElementById("recipient").value.trim();
+            const messageContent = document.getElementById("privateMessage").value.trim();
+
+            if (!stompClient || !stompClient.connected) {
+                alert("Please connect first!");
+                return;
+            }
+            if (!recipient || !messageContent) {
+                alert("Please enter both a recipient and a message!");
+                return;
+            }
+
+            const privateMsg = {
+                sender: currentUsername,
+                recipient: recipient,
+                content: messageContent,
+                type: "PRIVATE"
+            };
+
+            stompClient.send(
+                "/app/chat.privateMessage",
+                {},
+                JSON.stringify(privateMsg)
+            );
+
+            // Show the sent message in the sender's own chat window
+            showMessage(privateMsg, true);
+            document.getElementById("privateMessage").value = "";
+        }
+
+        function showMessage(message, isSentByMe = false) {
+            const messagesDiv = document.getElementById("messages");
+            const messageElement = document.createElement("p");
+
+            if (message.type === "JOIN") {
+                messageElement.className = "event-msg";
+                messageElement.textContent = message.sender + " joined!";
+            } else if (message.type === "LEAVE") {
+                messageElement.className = "event-msg";
+                messageElement.textContent = message.sender + " left!";
+            } else if (message.type === "PRIVATE") {
+                messageElement.className = "private-msg";
+                messageElement.textContent = isSentByMe
+                    ? "[Private to " + message.recipient + "]: " + message.content
+                    : "[Private from " + message.sender + "]: " + message.content;
+            } else {
+                messageElement.textContent = message.sender + ": " + message.content;
+            }
+
+            messagesDiv.appendChild(messageElement);
+            messagesDiv.scrollTop = messagesDiv.scrollHeight;
+        }
+
+        function disconnect() {
+            if (stompClient !== null && stompClient.connected) {
+                stompClient.disconnect(function () {
+                    document.getElementById("status").innerText = "Status: Disconnected";
+                });
+            }
+        }
+    </script>
+
+</body>
+</html>
